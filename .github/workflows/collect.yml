@@ -1,10 +1,8 @@
 name: TCDD canli durum
 
 on:
-  # Geçiş süresince zamanlayıcı kapalı: yalnız elle / Cloudflare tetikleyicisiyle çalışır.
-  # Eski depodan geçiş bitince açılacak:
-  # schedule:
-  #   - cron: "7 * * * *"        # yedek; asıl başlatıcı Cloudflare'deki rayda-cron (saat başı :03)
+  schedule:
+    - cron: "7 * * * *"        # yedek; asıl başlatıcı Cloudflare'deki rayda-cron (saat başı :03)
   workflow_dispatch:
     inputs:
       runner:
