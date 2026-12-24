@@ -1,0 +1,54 @@
+name: TCDD canli durum
+
+on:
+  # Geçiş süresince zamanlayıcı kapalı: yalnız elle / Cloudflare tetikleyicisiyle çalışır.
+  # Eski depodan geçiş bitince açılacak:
+  # schedule:
+  #   - cron: "7 * * * *"        # yedek; asıl başlatıcı Cloudflare'deki rayda-cron (saat başı :03)
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub makine tipi"
+        required: false
+        default: "ubuntu-latest"
+      hop:
+        description: "Bu saat içinde kaçıncı makine değişimi (toplayıcı kendisi doldurur)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+  actions: write               # TCDD bu makineyi engellerse toplayıcı yeni bir makine isteyebilsin
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: scraper/package-lock.json
+      - name: Bağımlılıklar
+        working-directory: scraper
+        run: npm ci --no-audit --no-fund
+      - name: Tarayıcı (Chrome yoksa)
+        if: runner.arch == 'ARM64'
+        working-directory: scraper
+        run: npx playwright-core install --with-deps chromium
+      - name: TCDD'den oku ve siteye gönder
+        working-directory: scraper
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          PUSH_SECRET: ${{ secrets.PUSH_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_LABEL: ${{ inputs.runner || 'ubuntu-latest' }}
+          HOP: ${{ inputs.hop || '0' }}
+          LOOP_MIN: "180"           # çalışan makinede 3 saat kal; saat başı tetik bu sırada kuyrukta bekler
+        run: node scrape.mjs --loop
