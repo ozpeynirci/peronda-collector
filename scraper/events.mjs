@@ -2,7 +2,9 @@
 // Şimdilik TCDD'ye sorgu atılmaz; planlar kaydedilip eski yöntemin gerçek ölçümleriyle karşılaştırılır.
 import { blindDay, passDate } from "./logic.mjs";
 
-export const LEAD_MIN = 5;          // varıştan bu kadar önce sor
+export const LEAD_MIN = 10;         // varıştan bu kadar önce sor (25 Ara 2026: 5 → 10)
+export const POLL_MIN = 5;          // kritik aralıkta (beklenen saatin 10 dk öncesinden GİTTİ'ye kadar) sorgu aralığı
+export const POLL_MAX = 9;          // GİTTİ gelmezse beklenen saatten sonra en çok bu kadar tekrar (5 dk × 9 ≈ 45 dk), sonra ilerle
 export const ORIGIN_LEAD = 10;      // kalkış istasyonunda kalkıştan önce ("PERONA GİDİNİZ")
 export const CATCHUP = 0.10;        // tren bir aralıkta tarifeli sürenin en çok %10'u kadar rötar kapatabilir (kalibre edilecek)
 export const NEXT_K = 3;            // her kontrolde sıradaki kaç olay planlanır

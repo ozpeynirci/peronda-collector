@@ -9,7 +9,7 @@
 //   node scrape.mjs --dry      # sadece ekrana yaz, gönderme/kaydetme
 // Ortam: SITE_URL, PUSH_SECRET, TCDD_URL (test için), CHROME_PATH (test için)
 
-import { planEvents, LEAD_MIN, MID_GAP, nextOpen, stationChecks, BAD_STATIONS } from "./events.mjs";
+import { planEvents, LEAD_MIN, POLL_MIN, POLL_MAX, MID_GAP, nextOpen, stationChecks, BAD_STATIONS } from "./events.mjs";
 import { chromium } from "playwright-core";
 import { existsSync as fileExists } from "node:fs";
 import { TRAINS, activeServices, queryableRange, estimateIndex, findBoundary, classify, schedAt, istanbulNow, toMin, delayFrom, blindDay } from "./logic.mjs";
@@ -553,7 +553,9 @@ async function runEvents(browser) {
         // saati eskiyse (21 Ara 2026, İzmir Mavi: Soma'dan sonra 8 saat teyit yok, tren Alpu'da 30 dk geride) konum ileri kayıyordu.
         // Artık aynı durak beklenen saatten 4 dk sonra bir kez daha sorulur: GİTTİ gelirse ilerlenir; gelmezse "bilgi eski" kuralı
         // 12 dk arayla en çok 3 kez daha sorar, sonra ilerler. Ek yük ~%20 sorgu (son 4 günün kaydından).
-        else { x.target = i; x.checks = []; x.due = Math.max(now2 + 60000, eAt + 4 * 60000); }
+        // 25 Ara 2026: kritik aralıkta (beklenen saatin 10 dk öncesinden itibaren) 5 dk arayla sorulur; TCDD saati geçince
+        // "bilgi eski" kuralı yine 5 dk arayla en çok POLL_MAX kez sorar (GİTTİ ~16 dk, bazen 40+ dk gecikmeli yazılıyor).
+        else { x.target = i; x.checks = []; x.due = now2 + POLL_MIN * 60000; }
       } else if (r.kind === "passed" || r.kind === "absent") {
         if (r.kind === "passed") { obs.push({ idx: i, sched: sch, kind: "passed", inferred: !!r.inferred }); x.last = i; x.empty = 0; }
         else x.empty++;
@@ -567,14 +569,14 @@ async function runEvents(browser) {
         if (okBefore > 0 && consecFail <= 1) stErr[nm] = (stErr[nm] || 0) + 1;
         if (stErr[nm] >= 2) { BAD_STATIONS.add(nm); log(`  ${nm}: sorgulanamıyor, bu tur atlanacak`); skipAhead(); }
         else { x.err++; x.due = now2 + (x.err > 3 ? 10 : 2) * 60000; }
-      } else if (r.stale && ((x.stale ||= {})[i] || 0) < 3) {
+      } else if (r.stale && ((x.stale ||= {})[i] || 0) < POLL_MAX) {
         // saati geçmiş beklenen değer: tren gecikmeli olabilir, TCDD saati birazdan güncelleyebilir. Hemen geçmek yerine
         // aynı durak 12 dk arayla en fazla 3 kez daha sorulur (gerçek saat ya da GİTTİ yakalanır), sonra ilerlenir.
-        x.stale[i] = (x.stale[i] || 0) + 1; x.target = i; x.checks = []; x.due = now2 + 12 * 60000;
+        x.stale[i] = (x.stale[i] || 0) + 1; x.target = i; x.checks = []; x.due = now2 + POLL_MIN * 60000;
         // "geçmedi" kanıtı (21 Ara 2026): bu saatte durak henüz geçilmemişti. Sunucu, GİTTİ geldiğinde geçiş saatini
         // en az bu sorgu saati yapar (81270: Polatlı 13:19 kaydedilmişti, tren 13:23'te hâlâ gelmemişti)
         obs.push({ idx: i, sched: sch, kind: "pending" });
-        log(`  ${T.stops[i].tcdd}: bilgi eski, ${x.stale[i]}. tekrar 12 dk sonra`);
+        log(`  ${T.stops[i].tcdd}: bilgi eski, ${x.stale[i]}. tekrar ${POLL_MIN} dk sonra`);
       } else {                                  // "-" ya da tutarsız satır: burada bilgi yok, sıradaki durağa geç
         skipAhead();
       }
