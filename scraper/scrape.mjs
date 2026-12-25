@@ -202,10 +202,11 @@ function makeQuery(browser, T, forceMode = null) {
       // (durum sütunundaki saatle aynı, ya da GİTTİ/GELDİ). Bu tarife değişikliği değil, rötar bilgisidir; satır geçerli.
       // 13 Aralık'taki "tarife tazeleme" bunu yanlışlıkla tarife sanıp rötarı tarifeye gömüyordu, kaldırıldı.
       const wrap = d => (d > 720 ? d - 1440 : d < -720 ? d + 1440 : d);
-      const cell = String(row[4]).toLocaleUpperCase("tr-TR");
-      const cellTime = (cell.match(/\d{1,2}:\d{2}/) || [""])[0].padStart(5, "0");
       const d = /^\d{2}:\d{2}$/.test(rowTime) ? wrap(toMin(rowTime) - toMin(schedAt(T, i))) : null;
-      const ok = d != null && d >= -30 && d <= 720 && (cellTime === rowTime || /G[İI]TT[İI]|GELD[İI]|VARDI/.test(cell));
+      // 25 Ara 2026: durum hücresinin saat sütunuyla aynı olması şartı kaldırıldı. TCDD saat sütununa kendi tarifesini (12002
+      // Ankara Gar: 06:40, bizde 06:37) ya da daha önceki bir tahmini (32007 Konya: 09:32, durum 09:42) yazabiliyor; satır
+      // atılınca rötar (08:24) ve varış ("-") kayboluyordu. Satırda tren numarası var; saat makul aralıktaysa satır geçerli.
+      const ok = d != null && d >= -30 && d <= 720;
       if (!ok) { log(`    ${T.no}@${T.stops[i].tcdd}: tutarsız satır ${rowTime}`); return { kind: "unknown" }; }
     }
     let c = classify(row[4]);
