@@ -168,12 +168,12 @@ async function stationRows(browser, name, mode) {
 
 // ---- engel algılama ----
 let runOk = 0, consecFail = 0;         // bu turdaki başarılı sorgular, art arda zaman aşımı
-function makeQuery(browser, T) {
+function makeQuery(browser, T, forceMode = null) {
   let gaveUp = false;                   // erken vazgeçme: bu kontrolde bir sorgu düştüyse kalanları sorma
   return async i => {
     if (gaveUp) return { kind: "skipped" };
-    const mode = i === T.LAST ? "Gelen Seferler" : "Giden Seferler";
-    let rows, he = null; const q0 = Date.now(), tr = `${T.no} ${T.name}`;
+    const mode = forceMode || (i === T.LAST ? "Gelen Seferler" : "Giden Seferler");
+    let rows, he = null; const q0 = Date.now(), tr = `${T.no} ${T.name}` + (forceMode ? ` [${forceMode === "Gelen Seferler" ? "gelen" : "giden"}]` : "");
     try { rows = await stationRows(browser, T.stops[i].tcdd, mode); if (!lastFromCache) { he = health(true, { ms: Date.now() - q0, tr: (lastReused ? `${tr} (hızlı)` : tr) + (lastTrunc ? ` [eksik liste ${lastTrunc}]` : ""), st: T.stops[i].tcdd }); runOk++; consecFail = 0; } }
     catch (e) {
       gaveUp = true; consecFail++;
@@ -231,7 +231,7 @@ function makeQuery(browser, T) {
     if (c.kind === "expected") {
       // Geçmişte kalmış beklenen saat geçiş kanıtı değildir: TCDD rötarı öğrenene kadar tarifedeki saati gösterir
       // (8 Aralık, Doğu Ekspresi 5+ saat geç: Sarıkent/Şefaatli "05:32" gösterip "zamanında geçti" sayılmıştı).
-      if (ago(c.time) > 3) { log(`    ${T.no}@${T.stops[i].tcdd}: "${row[4]}" geçmişte, bilgi eski`); return { kind: "unknown", stale: true }; }
+      if (ago(c.time) > 3) { log(`    ${T.no}@${T.stops[i].tcdd}: "${row[4]}" geçmişte, bilgi eski`); return { kind: "unknown", stale: true, time: c.time }; }
     }
     log(`    ${T.no}@${T.stops[i].tcdd}: "${row[4]}" -> ${c.kind}`);
     return c;
@@ -418,6 +418,30 @@ async function runEvents(browser) {
   const midOr = (now, t) => (t - now > MID_GAP * 60000 ? now + (t - now) / 2 : t);
   const stErr = {};                            // bu turda durağa özgü hata sayısı (makine engeliyle karışmasın diye yalnızca başka sorgular çalışırken sayılır)
   const replan = (x, now) => toStation(x, x.next, now);
+  // 25 Ara 2026: bir istasyon listesi, o istasyondan geçen başka takip edilen trenleri de gösterir. Liste 60 sn önbellekte
+  // durduğu için diğer trenlerin satırları ek TCDD sorgusu olmadan okunur: GİTTİ görülürse o tren de ilerler, beklenen saat
+  // görülürse saati/rötarı güncellenir. Yalnızca trenin önündeki ilk 3 istasyona bakılır; çıkarım ("listede yok") kullanılmaz.
+  const shareStation = async (name, mode, src) => {
+    const hit = cache.get(`${name}|${mode}`); if (!hit || Date.now() - hit.at > 50000) return;
+    for (const y of ES.values()) {
+      if (y === src || !y.T || y.arrived || y.due === Infinity || !Number.isInteger(y.next)) continue;
+      for (let j = y.next; j <= Math.min(y.T.LAST, y.next + 2); j++) {
+        if (y.T.stops[j].tcdd !== name || (j === y.T.LAST ? "Gelen Seferler" : "Giden Seferler") !== mode) continue;
+        const rr = await makeQuery(browser, y.T)(j); if (!lastFromCache) break;
+        const sch = schedAt(y.T, j), now3 = Date.now(), o = [];
+        if (rr.kind === "passed" && !rr.inferred) {
+          o.push({ idx: j, sched: sch, kind: "passed", inferred: false }); y.last = j; y.next = Math.max(y.next, j + 1); y.empty = 0;
+          log(`    (aynı liste) ${y.T.no}@${name}: GİTTİ → ilerledi`); replan(y, now3);
+        } else if (rr.kind === "expected" && rr.time) {
+          o.push({ idx: j, sched: sch, kind: "expected", time: rr.time }); (y.e ||= {})[j] = rr.time;
+          if (j === y.next) y.delay = Math.max(0, delayFrom(rr.time, sch));
+          log(`    (aynı liste) ${y.T.no}@${name}: bekleniyor ${rr.time}`);
+        }
+        if (o.length) await pushExp(y, o);
+        break;
+      }
+    }
+  };
   let ended = false;                          // makine değişti: zincirleme yok (yeni makine turu devralır)
   log("olay listesi yöntemi başladı");
   health(true, { st: "(tur başladı)", tr: `olay listesi · ${MACHINE?.label || "?"}${HOP ? " · değişim " + HOP : ""}` }); await flushHealth();
@@ -569,18 +593,28 @@ async function runEvents(browser) {
         if (okBefore > 0 && consecFail <= 1) stErr[nm] = (stErr[nm] || 0) + 1;
         if (stErr[nm] >= 2) { BAD_STATIONS.add(nm); log(`  ${nm}: sorgulanamıyor, bu tur atlanacak`); skipAhead(); }
         else { x.err++; x.due = now2 + (x.err > 3 ? 10 : 2) * 60000; }
+      } else if (r.stale && i > 0 && i < T.LAST && !(x.gelen ||= {})[i] && ((x.stale ||= {})[i] || 0) >= 1
+                 && (async () => { x.gelen[i] = 1;
+                   // 25 Ara 2026 denemesi: kalkış listesi saati eskiyken varış listesi "GELDİ/GİTTİ" diyor mu? Sağlık kaydında "[gelen]"
+                   const g = await makeQuery(browser, T, "Gelen Seferler")(i);
+                   if (g.kind === "passed" && !g.inferred) { obs.push({ idx: i, sched: sch, kind: "passed", inferred: false }); x.last = i; x.empty = 0;
+                     x.next = Math.max(x.next, i + 1); x.checks = []; x.target = nextOpen(T, x.service, i + 1); x.due = x.target == null ? Infinity : now2;
+                     log(`  ${T.stops[i].tcdd}: varış listesi geldi diyor → geçti`); return true; }
+                   return false; })()) {
+        // varış listesinden geçiş görüldü (yukarıda işlendi)
       } else if (r.stale && ((x.stale ||= {})[i] || 0) < POLL_MAX) {
         // saati geçmiş beklenen değer: tren gecikmeli olabilir, TCDD saati birazdan güncelleyebilir. Hemen geçmek yerine
         // aynı durak 12 dk arayla en fazla 3 kez daha sorulur (gerçek saat ya da GİTTİ yakalanır), sonra ilerlenir.
         x.stale[i] = (x.stale[i] || 0) + 1; x.target = i; x.checks = []; x.due = now2 + POLL_MIN * 60000;
         // "geçmedi" kanıtı (21 Ara 2026): bu saatte durak henüz geçilmemişti. Sunucu, GİTTİ geldiğinde geçiş saatini
         // en az bu sorgu saati yapar (81270: Polatlı 13:19 kaydedilmişti, tren 13:23'te hâlâ gelmemişti)
-        obs.push({ idx: i, sched: sch, kind: "pending" });
+        obs.push({ idx: i, sched: sch, kind: "pending", time: r.time || null });   // saat değiştiyse sunucu "canlı bilgi" sayar
         log(`  ${T.stops[i].tcdd}: bilgi eski, ${x.stale[i]}. tekrar ${POLL_MIN} dk sonra`);
       } else {                                  // "-" ya da tutarsız satır: burada bilgi yok, sıradaki durağa geç
         skipAhead();
       }
       if (obs.length && !await pushExp(x, obs)) break;
+      if (!r.error && r.kind !== "skipped") await shareStation(T.stops[i].tcdd, i === T.LAST ? "Gelen Seferler" : "Giden Seferler", x);
     } catch (e) { log(`  [olay] ${T.no}: beklenmeyen hata ${e.message}`); health(false, { tr: `${T.no} ${T.name}`, err: "olay: " + e.message }); x.due = Date.now() + 5 * 60000; }
   }
   if (!ended) await chainNext();               // süre doldu (ya da değişim hakkı bitti): bir sonraki tur sıraya girsin
